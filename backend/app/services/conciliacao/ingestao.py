@@ -40,7 +40,7 @@ import datetime as dt
 from collections import defaultdict
 from pathlib import Path
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ...models import (ConcApuracaoLinha, ConcDivergencia, ConcDocumentoFonte,
@@ -198,11 +198,30 @@ def importar_periodo(db: Session, competencia: str, *, contab_livro: str, contab
         periodo = ConcPeriodo(competencia=competencia, inscricao_estadual=inscricao_estadual)
         db.add(periodo)
         db.flush()
+        manuais_preservados: dict = {}
     else:
+        # Preserva os valores corrigidos a mao (valor_manual) antes de apagar e recriar as linhas
+        # de apuracao - e' a memoria do ciclo "corrige e reimporta ate' fechar" (pedido do Victor,
+        # 10/09/2026): o documento-fonte pode ser reimportado quantas vezes for preciso pra
+        # corrigir um erro sem perder uma correcao manual ja' digitada (Energia, Embalagens,
+        # Estorno de creditos, ou uma diferenca contabilidade x empresa ja' sanada). So' `valor`
+        # (o derivado do documento) e' recalculado do zero a cada reimportacao - `valor_manual`
+        # sobrevive.
+        manuais_preservados = {
+            (l.origem, l.grupo, l.ordem): l.valor_manual
+            for l in db.execute(select(ConcApuracaoLinha)
+                                .where(ConcApuracaoLinha.periodo_id == periodo.id)).scalars()
+            if l.valor_manual is not None}
         for modelo in (ConcDivergencia, ConcSaldoCfop, ConcLancamentoEntrada, ConcDocumentoFonte,
                        ConcApuracaoLinha):
             db.execute(delete(modelo).where(modelo.periodo_id == periodo.id))
         db.flush()
+
+    def _linha(origem, grupo, ordem, rotulo, valor, origem_texto, editavel=False):
+        db.add(ConcApuracaoLinha(
+            periodo_id=periodo.id, origem=origem, grupo=grupo, ordem=ordem, rotulo=rotulo,
+            valor=valor, origem_texto=origem_texto, editavel=editavel,
+            valor_manual=manuais_preservados.get((origem, grupo, ordem))))
 
     g = lambda q, i: apur.get((q, i), 0.0)
     periodo.saldo_credor_anterior = g('05', '010')
@@ -262,13 +281,7 @@ def importar_periodo(db: Session, competencia: str, *, contab_livro: str, contab
     cfop_sai = compara_cfop(dime['saidas'], raicms['saidas'], ecomet_s_ok)
     _registra_divergencias_cfop(db, periodo.id, cfop_sai, 'saida')
 
-    sc_ec, sc_ct = raicms['resumo'].get('009', 0.0), periodo.saldo_credor_anterior or 0.0
-    if abs(sc_ec - sc_ct) > 0.01:
-        db.add(ConcDivergencia(
-            periodo_id=periodo.id, tipo='saldo_credor_anterior', bloco=None, severidade='alto',
-            descricao='Saldo credor do período anterior diverge entre RAICMS 009 e Dime 05/010',
-            valor_contabilidade=sc_ct, valor_ecomet=sc_ec, diferenca=round(sc_ct - sc_ec, 2)))
-
+    # ---- Apuracao normal, lado contabilidade (Dime) - como ja' era antes de 10/09/2026 ----
     debito_saidas = g('04', '010')
     credito_entradas = g('05', '020')
     outros_debitos = [
@@ -276,6 +289,7 @@ def importar_periodo(db: Session, competencia: str, *, contab_livro: str, contab
         ('Outros estornos de crédito', g('04', '060')),
         ('Estorno de crédito presumido — sub-apuração TTD', g('09', '036')),
         ('Estorno de ICMS s/ devolução — sub-apuração TTD', g('09', '038')),
+        ('Estorno de créditos', 0.0),
     ]
     outros_creditos = [
         ('CIAP', ciap),
@@ -284,31 +298,78 @@ def importar_periodo(db: Session, competencia: str, *, contab_livro: str, contab
         ('Energia', 0.0),
         ('Embalagens', 0.0),
     ]
-    db.add(ConcApuracaoLinha(periodo_id=periodo.id, grupo='debito', ordem=1,
-                             rotulo='Débito do ICMS nas saídas', valor=debito_saidas,
-                             origem_texto='Dime 04/010'))
+    _linha('contabilidade', 'debito', 1, 'Débito do ICMS nas saídas', debito_saidas, 'Dime 04/010')
     for i, (rotulo, valor) in enumerate(outros_debitos, start=1):
-        db.add(ConcApuracaoLinha(periodo_id=periodo.id, grupo='outros_debitos', ordem=i,
-                                 rotulo=rotulo, valor=valor,
-                                 origem_texto=ROTULOS_APURACAO[('outros_debitos', i)][1]))
-    db.add(ConcApuracaoLinha(periodo_id=periodo.id, grupo='credito', ordem=1,
-                             rotulo='Crédito do ICMS nas entradas', valor=credito_entradas,
-                             origem_texto='Dime 05/020'))
+        editavel = i == 5   # "Estorno de créditos" (aba ICMS NORMAL, linha C4) - sem fonte
+                            # automatica mapeada ainda (achado em 10/09/2026, ver claude/
+                            # planilha-apuracao-icms-manual.md) - fica em aberto pra preencher
+                            # a mao ate' um documento cobrir esse dado.
+        origem_texto = (ROTULOS_APURACAO[('outros_debitos', i)][1] if not editavel
+                        else 'Preenchimento manual — ainda sem fonte automática mapeada')
+        _linha('contabilidade', 'outros_debitos', i, rotulo, valor, origem_texto, editavel)
+    _linha('contabilidade', 'credito', 1, 'Crédito do ICMS nas entradas', credito_entradas, 'Dime 05/020')
     for i, (rotulo, valor) in enumerate(outros_creditos, start=1):
-        db.add(ConcApuracaoLinha(periodo_id=periodo.id, grupo='outros_creditos', ordem=i,
-                                 rotulo=rotulo, valor=valor,
-                                 origem_texto=ROTULOS_APURACAO[('outros_creditos', i)][1],
-                                 editavel=(rotulo in ('Energia', 'Embalagens'))))
-    db.add(ConcApuracaoLinha(periodo_id=periodo.id, grupo='credito', ordem=2,
-                             rotulo='Saldo credor do período anterior', valor=periodo.saldo_credor_anterior or 0.0,
-                             origem_texto='Dime 05/010'))
+        _linha('contabilidade', 'outros_creditos', i, rotulo, valor,
+              ROTULOS_APURACAO[('outros_creditos', i)][1], editavel=(rotulo in ('Energia', 'Embalagens')))
+    _linha('contabilidade', 'credito', 2, 'Saldo credor do período anterior',
+          periodo.saldo_credor_anterior or 0.0, 'Dime 05/010')
 
-    total_debitos = debito_saidas + sum(v for _, v in outros_debitos)
-    total_creditos = credito_entradas + sum(v for _, v in outros_creditos) + (periodo.saldo_credor_anterior or 0.0)
-    db.add(ConcApuracaoLinha(periodo_id=periodo.id, grupo='saldo', ordem=1,
-                             rotulo='Saldo credor para o mês seguinte',
-                             valor=round(total_creditos - total_debitos, 2),
-                             origem_texto='Dime 09/998 (referência oficial)'))
+    def _val(grupo, ordem, base):
+        """Valor efetivo (manual, se ja' foi corrigido; senao o derivado do documento) de uma
+        linha que acabou de ser criada nesta mesma chamada - usado pra fechar os totais com o
+        que de fato vale, nao com o que veio cru do PDF. `float()` no manual porque Numeric
+        volta do banco como Decimal - sem isso, somar com os floats derivados do PDF quebra
+        (Decimal + float nao e' permitido em Python)."""
+        manual = manuais_preservados.get(('contabilidade', grupo, ordem))
+        return float(manual) if manual is not None else base
+
+    total_debitos = (_val('debito', 1, debito_saidas)
+                     + sum(_val('outros_debitos', i, v) for i, (_, v) in enumerate(outros_debitos, start=1)))
+    total_creditos = (_val('credito', 1, credito_entradas)
+                      + sum(_val('outros_creditos', i, v) for i, (_, v) in enumerate(outros_creditos, start=1))
+                      + _val('credito', 2, periodo.saldo_credor_anterior or 0.0))
+    saldo_contab = round(total_creditos - total_debitos, 2)
+    _linha('contabilidade', 'saldo', 1, 'Saldo credor para o mês seguinte', saldo_contab,
+          'Dime 09/998 (referência oficial)')
+
+    # ---- Apuracao normal, lado empresa (RAICMS/Livro Fiscal) - novo em 10/09/2026 ----
+    # So' os 4 totais que ja' dao pra derivar do que o parser extrai hoje (conferido contra a
+    # baseline de 07/2026 - ver claude/plano-fechamento-icms-unificado.md): o RAICMS nao expoe
+    # (no que ja' foi validado) uma quebra fina tipo DIFAL/estornos/CIAP como a Dime expoe: por
+    # isso nao ha' "outros_debitos"/"outros_creditos" do lado empresa ainda - decisao do Victor
+    # em 10/09/2026, refinar se um RAICMS com mais detalhe aparecer.
+    debito_emp = round(sum(v['imposto'] for v in raicms['saidas'].values()), 2)
+    credito_emp = round(sum(v['imposto'] for v in raicms['entradas'].values()), 2)
+    saldo_ant_emp = round(raicms['resumo'].get('009', 0.0), 2)
+    saldo_emp = round(credito_emp + saldo_ant_emp - debito_emp, 2)
+
+    _linha('empresa', 'debito', 1, 'Débito do ICMS nas saídas', debito_emp,
+          'RAICMS (Livro Fiscal) — soma do imposto de todos os CFOPs de saída')
+    _linha('empresa', 'credito', 1, 'Crédito do ICMS nas entradas', credito_emp,
+          'RAICMS (Livro Fiscal) — soma do imposto de todos os CFOPs de entrada')
+    _linha('empresa', 'credito', 2, 'Saldo credor do período anterior', saldo_ant_emp, 'RAICMS quadro 009')
+    _linha('empresa', 'saldo', 1, 'Saldo credor para o mês seguinte', saldo_emp,
+          'RAICMS — crédito + saldo anterior − débito (negativo = saldo devedor)')
+
+    # ---- Relatorio de diferencas contabilidade x empresa (novo em 10/09/2026) ----
+    # Pedido do Victor: "manter um relatorio das diferencas entre as informacoes da
+    # contabilidade para as informacoes da empresa". Compara os 4 totais nos dois lados -
+    # qualquer um bate exato quando os dois documentos concordam (nao e' o caso comum: no
+    # baseline de 07/2026 a contabilidade fecha credora em R$ 3.522.650,94 e a empresa fecha
+    # devedora em R$ 1.137.284,12 - e' exatamente esse tipo de diferenca que precisa ser sanada
+    # a mao e realimentada ao sistema, ate' o fechamento).
+    for rotulo, contab, emp in (
+            ('Débito do ICMS nas saídas', _val('debito', 1, debito_saidas), debito_emp),
+            ('Crédito do ICMS nas entradas', _val('credito', 1, credito_entradas), credito_emp),
+            ('Saldo credor do período anterior', _val('credito', 2, periodo.saldo_credor_anterior or 0.0),
+             saldo_ant_emp),
+            ('Saldo credor para o mês seguinte', saldo_contab, saldo_emp)):
+        dif = round(contab - emp, 2)
+        if abs(dif) > 0.01:
+            db.add(ConcDivergencia(
+                periodo_id=periodo.id, tipo='apuracao_divergente', bloco=None, severidade='alto',
+                descricao=f"{rotulo}: contabilidade (Dime) e empresa (RAICMS) divergem",
+                valor_contabilidade=contab, valor_ecomet=emp, diferenca=dif))
 
     db.commit()
     db.refresh(periodo)

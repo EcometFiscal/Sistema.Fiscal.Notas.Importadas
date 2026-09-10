@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { api, baixar, enviarNotasCredores, rs } from '../api'
+import { api, baixar, rs } from '../api'
 
 const COR_SEVER = { alto: 'cancelada', revisar: 'acerto' }
 const COR_STATUS = { aberta: '', justificada: 'e', corrigida_ecomet: 'e', devolvida_contabilidade: 'e' }
@@ -10,7 +10,47 @@ const ROTULO_GRUPO = { debito: 'Débito', outros_debitos: 'Outros débitos', cre
 const ROTULO_TIPO = { cfop_saldo: 'CFOP divergente', cfop_nota: 'CFOP da nota diverge',
                        coerencia_interna_ecomet: 'Coerência interna Ecomet',
                        nota_ausente_ecomet: 'Nota ausente no Ecomet', pareamento_manual: 'Pareamento manual',
-                       nota_cancelada: 'Nota cancelada', saldo_credor_anterior: 'Saldo credor anterior' }
+                       nota_cancelada: 'Nota cancelada', saldo_credor_anterior: 'Saldo credor anterior',
+                       apuracao_divergente: 'Apuração — Contabilidade × Empresa' }
+
+function ValorManual({ linha, aoSalvar }) {
+  const [editando, setEditando] = useState(false)
+  const [valor, setValor] = useState(linha.valor_manual ?? '')
+  const [enviando, setEnviando] = useState(false)
+
+  if (!linha.editavel) return null
+
+  if (!editando) {
+    return (
+      <button type="button" className="leve" style={{ padding: '2px 8px', fontSize: 11, marginLeft: 6 }}
+              onClick={() => setEditando(true)}>
+        {linha.valor_manual != null ? 'corrigir' : 'preencher manualmente'}
+      </button>
+    )
+  }
+
+  async function salvar() {
+    setEnviando(true)
+    try {
+      await api.definirValorManualApuracao(linha.id, valor === '' ? null : Number(valor))
+      aoSalvar()
+    } finally {
+      setEnviando(false)
+      setEditando(false)
+    }
+  }
+
+  return (
+    <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', marginLeft: 6 }}>
+      <input type="number" step="0.01" value={valor} onChange={(e) => setValor(e.target.value)}
+             style={{ width: 110 }} placeholder="valor corrigido" />
+      <button type="button" className="acao" disabled={enviando} onClick={salvar}
+              style={{ padding: '2px 8px', fontSize: 11 }}>salvar</button>
+      <button type="button" className="leve" onClick={() => setEditando(false)}
+              style={{ padding: '2px 8px', fontSize: 11 }}>cancelar</button>
+    </span>
+  )
+}
 
 function Justificar({ divergencia, aoSalvar }) {
   const [aberto, setAberto] = useState(false)
@@ -210,46 +250,6 @@ function ImportarPeriodo({ competenciaInicial, aoImportar }) {
   )
 }
 
-function NotasCredores({ comp }) {
-  const [arquivo, setArquivo] = useState(null)
-  const [enviando, setEnviando] = useState(false)
-  const [erro, setErro] = useState(null)
-
-  async function enviar() {
-    if (!arquivo) return
-    setErro(null)
-    setEnviando(true)
-    try {
-      await enviarNotasCredores(comp, arquivo)
-      setArquivo(null)
-    } catch (e) {
-      setErro(e?.corpo?.detail?.mensagem || 'Não foi possível conciliar a planilha.')
-    } finally {
-      setEnviando(false)
-    }
-  }
-
-  return (
-    <div className="cartao">
-      <h2>Notas de Credores — preencher CFOP e conciliar por CFOP</h2>
-      <p className="ajuda">
-        Envie a planilha de Notas de Credores (Contas a Pagar) desta competência: o sistema
-        preenche o CFOP de entrada de cada nota a partir do Livro de Entradas da Contabilidade
-        (casando por número da NF-e + valor) e devolve a planilha com o CFOP preenchido, mais
-        uma aba de conciliação por CFOP entre a planilha e o Livro.
-      </p>
-      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-        <input type="file" accept=".xlsx"
-               onChange={(e) => setArquivo(e.target.files[0] || null)} />
-        <button type="button" className="acao" disabled={!arquivo || enviando} onClick={enviar}>
-          {enviando ? 'conciliando…' : 'conciliar e baixar planilha'}
-        </button>
-      </div>
-      {erro && <p style={{ color: 'var(--vermelho)', fontSize: 13, marginTop: 8 }}>{erro}</p>}
-    </div>
-  )
-}
-
 export default function ConciliacaoIcms() {
   const [periodos, setPeriodos] = useState([])
   const [comp, setComp] = useState(null)
@@ -327,11 +327,21 @@ export default function ConciliacaoIcms() {
     && d.tipo !== 'cfop_saldo' && d.tipo !== 'coerencia_interna_ecomet')
   const divSaida = divergencias.filter((d) => d.bloco === 'saida'
     && d.tipo !== 'cfop_saldo' && d.tipo !== 'coerencia_interna_ecomet')
+  const divApuracao = divergencias.filter((d) => d.tipo === 'apuracao_divergente')
 
   const abertasAltas = divergencias.filter((d) => d.status === 'aberta' && d.severidade === 'alto')
   const temDocSaida = (dados?.documentos || []).some((d) => d.tipo === 'livro_saidas')
 
   const grupos = ['debito', 'outros_debitos', 'credito', 'outros_creditos', 'saldo']
+  // Uma linha por (grupo, ordem) com os dois lados juntos - contabilidade quase sempre tem
+  // par, empresa so' tem os 4 totais (debito/credito ordem 1/2/saldo) - ver services/
+  // conciliacao/ingestao.py, 10/09/2026.
+  const porGrupoOrdem = {}
+  for (const l of dados?.apuracao || []) {
+    const chave = `${l.grupo}-${l.ordem}`
+    porGrupoOrdem[chave] = porGrupoOrdem[chave] || {}
+    porGrupoOrdem[chave][l.origem] = l
+  }
 
   return (
     <>
@@ -352,17 +362,19 @@ export default function ConciliacaoIcms() {
             </select>
           </div>
           {comp && (
-            <div style={{ display: 'flex', alignItems: 'flex-end' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
               <button type="button" className="leve"
                       onClick={() => baixar(`/exportar/conciliacao/${comp}`)}>
                 baixar Excel (saldos por CFOP + notas de Entradas e Saídas)
+              </button>
+              <button type="button" className="leve"
+                      onClick={() => baixar(`/exportar/fechamento-icms/${comp}`)}>
+                baixar fechamento de ICMS unificado (Saída Importado + ICMS Normal + diferenças)
               </button>
             </div>
           )}
         </div>
       </div>
-
-      {comp && <NotasCredores key={comp} comp={comp} />}
 
       <ImportarPeriodo key={comp} competenciaInicial={comp} aoImportar={aoImportar} />
 
@@ -401,6 +413,10 @@ export default function ConciliacaoIcms() {
           <TabelaDivergencias titulo="Relatório 3 — Livro de Saídas: Contabilidade × Empresa"
             ajuda="Casamento nota a nota. 'Nota cancelada' é um caso conhecido: a contabilidade zera o valor da nota cancelada e o Ecomet mantém o valor original anotado — confirme antes de aprovar."
             divergencias={divSaida} aoSalvar={atualizarTudo} />
+
+          <TabelaDivergencias titulo="Relatório 4 — Apuração: Contabilidade × Empresa"
+            ajuda="Os 4 totais da apuração normal de ICMS que dá para comparar entre os dois lados hoje (débito, crédito, saldo anterior e saldo final) — ver a aba 'ICMS NORMAL' do Excel unificado abaixo para o detalhe linha a linha. Para sanar: ajuste o documento errado e reimporte, ou corrija uma linha 'preenchimento manual' na tabela de Apuração abaixo e reimporte de novo — o valor corrigido não se perde."
+            divergencias={divApuracao} aoSalvar={atualizarTudo} />
 
           <div className="cartao">
             <h2>Saldos por CFOP — Entradas</h2>
@@ -524,20 +540,56 @@ export default function ConciliacaoIcms() {
 
           <div className="cartao">
             <h2>Apuração</h2>
-            <p className="ajuda">Débitos, créditos e saldo credor para o mês seguinte — mesma estrutura da Dime.</p>
+            <p className="ajuda">
+              Débitos, créditos e saldo credor para o mês seguinte — Contabilidade (Dime) ao lado de
+              Empresa (RAICMS/Livro Fiscal). Empresa só tem os 4 totais principais (sem quebra em
+              DIFAL/estornos) — as linhas "Outros débitos"/"Outros créditos" existem só do lado
+              Contabilidade. Linhas marcadas "preenchimento manual" podem ser corrigidas à mão; o
+              valor corrigido sobrevive a uma reimportação da competência.
+            </p>
             <div className="rolagem">
               <table>
-                <thead><tr><th>Grupo</th><th>Linha</th><th className="dir">Valor</th><th>Origem</th></tr></thead>
+                <thead><tr><th>Grupo</th><th>Linha</th><th className="dir">Contabilidade</th>
+                  <th className="dir">Empresa</th><th className="dir">Diferença</th></tr></thead>
                 <tbody>
-                  {grupos.map((g) => dados.apuracao.filter((l) => l.grupo === g).map((l, i) => (
-                    <tr key={`${g}-${l.ordem}`}>
-                      {i === 0 && <td rowSpan={dados.apuracao.filter((x) => x.grupo === g).length}
-                                      style={{ fontWeight: 600 }}>{ROTULO_GRUPO[g]}</td>}
-                      <td>{l.rotulo}</td>
-                      <td className="dir num" style={{ fontWeight: g === 'saldo' ? 600 : 400 }}>{rs(l.valor)}</td>
-                      <td style={{ fontSize: 12, color: 'var(--cinza)' }}>{l.origem_texto || '—'}</td>
-                    </tr>
-                  )))}
+                  {grupos.map((g) => {
+                    const chaves = Object.keys(porGrupoOrdem)
+                      .filter((c) => c.startsWith(`${g}-`))
+                      .sort((a, b) => Number(a.split('-')[1]) - Number(b.split('-')[1]))
+                    return chaves.map((chave, i) => {
+                      const par = porGrupoOrdem[chave]
+                      const contab = par.contabilidade
+                      const emp = par.empresa
+                      const dif = contab && emp ? contab.valor_efetivo - emp.valor_efetivo : null
+                      return (
+                        <tr key={chave}>
+                          {i === 0 && <td rowSpan={chaves.length} style={{ fontWeight: 600 }}>
+                            {ROTULO_GRUPO[g]}</td>}
+                          <td>
+                            {(contab || emp).rotulo}
+                            {contab?.editavel && (
+                              <>
+                                {contab.valor_manual == null && contab.origem_texto && (
+                                  <div style={{ fontSize: 11, color: 'var(--cinza)' }}>{contab.origem_texto}</div>
+                                )}
+                                <ValorManual linha={contab} aoSalvar={atualizarTudo} />
+                              </>
+                            )}
+                          </td>
+                          <td className="dir num" style={{ fontWeight: g === 'saldo' ? 600 : 400 }}>
+                            {contab ? rs(contab.valor_efetivo) : '—'}
+                          </td>
+                          <td className="dir num" style={{ fontWeight: g === 'saldo' ? 600 : 400 }}>
+                            {emp ? rs(emp.valor_efetivo) : '—'}
+                          </td>
+                          <td className="dir num"
+                              style={{ color: dif != null && Math.abs(dif) > 0.01 ? 'var(--vermelho)' : undefined }}>
+                            {dif != null ? rs(dif) : '—'}
+                          </td>
+                        </tr>
+                      )
+                    })
+                  })}
                 </tbody>
               </table>
             </div>

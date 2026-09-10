@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import ConcDivergencia, ConcFechamento, ConcPeriodo
+from ..models import ConcApuracaoLinha, ConcDivergencia, ConcFechamento, ConcPeriodo
 from ..services.conciliacao.ingestao import importar_periodo
 from ..services.conciliacao.notas_credores import gerar_planilha_conciliada
 
@@ -117,9 +117,12 @@ def periodo(competencia: str, db: Session = Depends(get_db)):
                          justificativa=d.justificativa)
                     for d in sorted(p.divergencias,
                                     key=lambda d: (d.status != "aberta", d.severidade != "alto"))]
-    apuracao = [dict(grupo=l.grupo, ordem=l.ordem, rotulo=l.rotulo, valor=float(l.valor),
+    apuracao = [dict(id=l.id, origem=l.origem, grupo=l.grupo, ordem=l.ordem, rotulo=l.rotulo,
+                     valor=float(l.valor),
+                     valor_manual=(float(l.valor_manual) if l.valor_manual is not None else None),
+                     valor_efetivo=float(l.valor_efetivo),
                      origem_texto=l.origem_texto, editavel=l.editavel)
-               for l in sorted(p.linhas_apuracao, key=lambda l: (l.grupo, l.ordem))]
+               for l in sorted(p.linhas_apuracao, key=lambda l: (l.origem, l.grupo, l.ordem))]
     documentos = [dict(tipo=d.tipo, origem=d.origem, nome_original=d.nome_original,
                        conferido=d.conferido, total_extraido=(float(d.total_extraido)
                                                                if d.total_extraido is not None else None),
@@ -149,6 +152,30 @@ async def notas_credores(
     nome = f"Notas Credores Conciliado {competencia.replace('-', '')}.xlsx"
     return StreamingResponse(saida, media_type=XLSX,
                              headers={"Content-Disposition": f'attachment; filename="{nome}"'})
+
+
+class ValorManualIn(BaseModel):
+    valor_manual: float | None = None   # None limpa a correcao e volta a valer o valor derivado
+
+
+@router.post("/apuracao-linhas/{linha_id}/valor-manual")
+def definir_valor_manual(linha_id: int, dados: ValorManualIn, db: Session = Depends(get_db)):
+    """Corrige a mao uma linha de apuracao 'editavel' (Estorno de créditos, Energia, Embalagens,
+    ou qualquer outra que passe a existir). E' o passo "sanar manualmente e realimentar ao
+    sistema" do ciclo que o Victor descreveu (10/09/2026): o valor gravado aqui sobrevive a uma
+    reimportacao da competencia (ver services/conciliacao/ingestao.py) - só muda de novo se
+    alguem chamar este endpoint outra vez, nunca sozinho."""
+    l = db.get(ConcApuracaoLinha, linha_id)
+    if not l:
+        raise HTTPException(404, detail=dict(mensagem="Linha de apuração não encontrada."))
+    if not l.editavel:
+        raise HTTPException(400, detail=dict(
+            mensagem=f'A linha "{l.rotulo}" ({l.origem}) não aceita correção manual.'))
+    l.valor_manual = dados.valor_manual
+    db.commit()
+    return dict(id=l.id, rotulo=l.rotulo, valor=float(l.valor),
+               valor_manual=(float(l.valor_manual) if l.valor_manual is not None else None),
+               valor_efetivo=float(l.valor_efetivo))
 
 
 class JustificativaIn(BaseModel):
@@ -191,8 +218,14 @@ def fechar(competencia: str, db: Session = Depends(get_db), x_usuario: str = Hea
                      "— corrija os documentos e reimporte, ou justifique cada uma antes de fechar."),
             divergencias=[d.id for d in abertas_altas]))
 
-    total_debitos = sum(l.valor for l in p.linhas_apuracao if l.grupo in ("debito", "outros_debitos"))
-    total_creditos = sum(l.valor for l in p.linhas_apuracao if l.grupo in ("credito", "outros_creditos"))
+    # Fechamento sempre pelo lado contabilidade (Dime) - e' o que vira declaracao oficial. O lado
+    # empresa (RAICMS, origem='empresa', desde 10/09/2026) entra na mesma tabela/relacionamento
+    # so' pra comparacao (relatorio de diferencas) - sem o filtro por origem aqui, os dois lados
+    # se somariam juntos e o fechamento ficaria errado. `valor_efetivo` respeita uma correcao
+    # manual (valor_manual) quando ela existe, senao usa o valor derivado do documento.
+    linhas_contab = [l for l in p.linhas_apuracao if l.origem == "contabilidade"]
+    total_debitos = sum(l.valor_efetivo for l in linhas_contab if l.grupo in ("debito", "outros_debitos"))
+    total_creditos = sum(l.valor_efetivo for l in linhas_contab if l.grupo in ("credito", "outros_creditos"))
     saldo = round(total_creditos - total_debitos, 2)
     snapshot = dict(
         saldos=[dict(fonte=s.fonte, tipo=s.tipo, cfop=s.cfop, valor_contabil=float(s.valor_contabil))
@@ -200,7 +233,8 @@ def fechar(competencia: str, db: Session = Depends(get_db), x_usuario: str = Hea
         divergencias=[dict(tipo=d.tipo, bloco=d.bloco, severidade=d.severidade, status=d.status,
                            cfop=d.cfop, numero_nota=d.numero_nota, descricao=d.descricao,
                            justificativa=d.justificativa) for d in p.divergencias],
-        apuracao=[dict(grupo=l.grupo, rotulo=l.rotulo, valor=float(l.valor)) for l in p.linhas_apuracao])
+        apuracao=[dict(origem=l.origem, grupo=l.grupo, rotulo=l.rotulo, valor=float(l.valor_efetivo))
+                 for l in p.linhas_apuracao])
 
     db.add(ConcFechamento(
         periodo_id=p.id, total_debitos=round(total_debitos, 2), total_creditos=round(total_creditos, 2),

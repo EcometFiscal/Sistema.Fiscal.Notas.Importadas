@@ -55,6 +55,9 @@ export const api = {
   justificarDivergencia: (id, dados) =>
     req(`/conciliacao/divergencias/${id}/justificar`, { method: 'POST', body: JSON.stringify(dados) }),
   fecharConciliacaoIcms: (comp) => req(`/conciliacao/periodos/${comp}/fechar`, { method: 'POST' }),
+  definirValorManualApuracao: (id, valorManual) =>
+    req(`/conciliacao/apuracao-linhas/${id}/valor-manual`,
+        { method: 'POST', body: JSON.stringify({ valor_manual: valorManual }) }),
   importarConciliacaoIcms: async (comp, arquivos, { ciap, inscricaoEstadual } = {}) => {
     const fd = new FormData()
     for (const campo of ['contab_livro', 'contab_dime', 'ecomet_livro', 'ecomet_raicms',
@@ -112,34 +115,6 @@ export const baixar = async (caminho) => {
   a.href = url
   a.download = (r.headers.get('Content-Disposition') || '').split('filename="')[1]?.replace('"', '')
     || 'lastro.xlsx'
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  URL.revokeObjectURL(url)
-}
-
-// Envia a planilha de Notas de Credores e baixa a resposta (mesma planilha, com o CFOP de
-// entrada preenchido a partir do Livro de Entradas da Contabilidade + aba de conciliação por
-// CFOP) - mesmo padrão de download de `baixar`, mas com upload multipart na ida.
-export const enviarNotasCredores = async (comp, arquivo) => {
-  const fd = new FormData()
-  fd.append('planilha', arquivo)
-  const r = await fetch(BASE + `/conciliacao/periodos/${comp}/notas-credores`, {
-    method: 'POST', body: fd,
-    headers: { 'X-Usuario': 'fiscal', 'X-Senha': senha.ler() },
-  })
-  if (!r.ok) {
-    const texto = await r.text()
-    let corpo
-    try { corpo = texto ? JSON.parse(texto) : null } catch { corpo = null }
-    throw Object.assign(new Error('erro'), { status: r.status, corpo })
-  }
-  const blob = await r.blob()
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = (r.headers.get('Content-Disposition') || '').split('filename="')[1]?.replace('"', '')
-    || 'notas-credores-conciliado.xlsx'
   document.body.appendChild(a)
   a.click()
   a.remove()

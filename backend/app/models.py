@@ -418,19 +418,39 @@ class ConcRegraJustificativa(Base):
 class ConcApuracaoLinha(Base):
     """Uma linha da apuracao normal de ICMS (grupo debito|outros_debitos|credito|
     outros_creditos|saldo), no mesmo espirito de ApuracaoMes mas para o ICMS da empresa
-    toda, nao so' o TTD 409 de importados."""
+    toda, nao so' o TTD 409 de importados.
+
+    `origem` (10/09/2026, pedido do Victor - fechamento de ICMS unificado): ate' aqui so'
+    existia o lado contabilidade (Dime). Agora convive com um segundo jogo de linhas,
+    origem='empresa' (RAICMS/Livro Fiscal da Ecomet), pra dar pra comparar os dois lados e
+    gerar o relatorio de diferencas. `unique` de (periodo_id, origem, grupo, ordem) - antes
+    era (periodo_id, grupo, ordem) sem origem, porque so' existia um lado.
+
+    `valor_manual` (mesma data): valor digitado a mao pelo usuario numa linha `editavel`
+    (Energia, Embalagens, e futuras correcoes da diferenca contabilidade x empresa). Quando
+    preenchido, vale mais que `valor` (o derivado do documento) e - diferente de `valor` -
+    NAO e' apagado quando a competencia e' reimportada (ver ingestao.py) - e' o que faz o
+    ciclo "corrige e reimporta ate' fechar" funcionar sem perder a correcao a cada rodada."""
     __tablename__ = "conc_apuracao_linha"
     id: Mapped[int] = mapped_column(primary_key=True)
     periodo_id: Mapped[int] = mapped_column(ForeignKey("conc_periodo.id", ondelete="CASCADE"))
+    origem: Mapped[str] = mapped_column(String(15), default="contabilidade")  # contabilidade|empresa
     grupo: Mapped[str] = mapped_column(String(20))    # debito|outros_debitos|credito|outros_creditos|saldo
     ordem: Mapped[int] = mapped_column(Integer)
     rotulo: Mapped[str] = mapped_column(Text)
     valor: Mapped[float] = mapped_column(DIN, default=0)
+    valor_manual: Mapped[float | None] = mapped_column(DIN)
     origem_texto: Mapped[str | None] = mapped_column(Text)
     editavel: Mapped[bool] = mapped_column(Boolean, default=False)
 
+    @property
+    def valor_efetivo(self) -> float:
+        """O que de fato entra no fechamento: o valor manual quando existe, senao o derivado."""
+        return self.valor_manual if self.valor_manual is not None else self.valor
+
     __table_args__ = (
-        Index("ix_concapur_unico", "periodo_id", "grupo", "ordem", unique=True),
+        CheckConstraint("origem in ('contabilidade','empresa')", name="ck_concapur_origem"),
+        Index("ix_concapur_unico", "periodo_id", "origem", "grupo", "ordem", unique=True),
     )
 
 

@@ -10,6 +10,7 @@ from ..models import ConcPeriodo, LoteImportacao
 from ..services.conciliacao.exportacao import exportar_conciliacao
 from ..services.exportacao import (exportar_apuracao, exportar_auditoria_lote, exportar_estoque,
                                    exportar_pendencias)
+from ..services.fechamento_icms_unificado import exportar_fechamento_icms
 
 router = APIRouter(prefix="/exportar", tags=["exportacao"])
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -56,3 +57,17 @@ def conciliacao(competencia: str, db: Session = Depends(get_db)):
             mensagem=f"Nenhuma competência de conciliação de ICMS importada para {competencia}."))
     return _arquivo(exportar_conciliacao(p),
                     f"Conciliacao ICMS {competencia.replace('-', '')}.xlsx")
+
+
+@router.get("/fechamento-icms/{competencia}")
+def fechamento_icms(competencia: str, db: Session = Depends(get_db)):
+    """Planilha unificada (pedido do Victor, 10/09/2026): as abas de Apuração Importado (TTD)
+    mais a aba nova "ICMS NORMAL" (contabilidade × empresa × diferença + relatório de
+    diferenças) - equivalente à planilha manual que a empresa preenche hoje pra fechar o ICMS
+    do mês, agora montada a partir dos dados já importados no sistema. Funciona mesmo sem a
+    competência estar em Conciliação de ICMS (a aba "Saída Importado" sai normal); a aba "ICMS
+    NORMAL" só sai completa se a competência também tiver sido importada lá."""
+    p = db.execute(select(ConcPeriodo).where(ConcPeriodo.competencia == competencia)
+                   ).scalars().first()
+    return _arquivo(exportar_fechamento_icms(db, competencia, p),
+                    f"Fechamento ICMS {competencia.replace('-', '')}.xlsx")

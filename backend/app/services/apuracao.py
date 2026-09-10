@@ -148,10 +148,14 @@ def previa(db: Session, competencia: str) -> dict:
                             icms=float(icms), credito_presumido=float(pres)))
 
     icms_recolher = (debito + estorno) - (cp + dev_icms)
+    # Regra do Victor (03/09/2026, ja' aplicada no Excel - exportacao.py): se a diferenca
+    # a-(b+c) for negativa, ela e' desconsiderada e o Total fica igual ao valor de "c" sozinho.
+    # A previa() (API/tela) ainda calculava sem o MAX - decisao do Victor em 10/09/2026: usar a
+    # mesma regra aqui tambem, pra API e Excel baterem sempre.
     a, b2, c = base * _d(0.004), cp * _d(0.02), cp * _d(0.025)
-    fs_v = c + (a - (b2 + c))
+    fs_v = c + max(a - (b2 + c), _d(0))
     a2, b3, c2 = base_dev * _d(0.004), estorno * _d(0.02), estorno * _d(0.025)
-    fs_d = c2 + (a2 - (b3 + c2))
+    fs_d = c2 + max(a2 - (b3 + c2), _d(0))
     return dict(
         competencia=competencia,
         base_beneficiada=float(base), debito=float(debito), credito_presumido=float(cp),
