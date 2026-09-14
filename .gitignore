@@ -9,3 +9,5 @@ dist/
 .vercel
 planilhas/
 backup/
+.claude/
+erro/
