@@ -14,7 +14,7 @@ function produtosDoBloco(ap, b) {
 }
 
 export default function Apuracao({ recarga, aoMudar }) {
-  const [comp, setComp] = useState('2026-07')
+  const [comp, setComp] = useState(compHoje)
   const [ap, setAp] = useState(null)
   const [competencias, setCompetencias] = useState([])
   const [historico, setHistorico] = useState([])
