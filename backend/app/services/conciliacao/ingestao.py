@@ -50,18 +50,6 @@ from .parsers import (parse_dime_apuracao, parse_dime_cfop, parse_livro_contab,
                       parse_raicms, pdf_text)
 from .reconcile import agrupa_faltantes_por_cfop, compara_cfop, concilia_notas
 
-ROTULOS_APURACAO = {
-    ('outros_debitos', 1): ('DIFAL — diferencial de alíquota', 'Entradas Difal / Dime 04/020 e 04/030'),
-    ('outros_debitos', 2): ('Outros estornos de crédito', 'Dime 04/060'),
-    ('outros_debitos', 3): ('Estorno de crédito presumido — sub-apuração TTD', 'Dime 09/036'),
-    ('outros_debitos', 4): ('Estorno de ICMS s/ devolução — sub-apuração TTD', 'Dime 09/038'),
-    ('outros_creditos', 1): ('CIAP', 'CIAP ICMS — crédito a ser apropriado no mês'),
-    ('outros_creditos', 2): ('Crédito presumido TTD 409 (DCIP)', 'Dime 09/075 menos o CIAP'),
-    ('outros_creditos', 3): ('Segregação dos débitos de saídas com crédito presumido', 'Dime 09/076'),
-    ('outros_creditos', 4): ('Energia', 'Preenchimento manual'),
-    ('outros_creditos', 5): ('Embalagens', 'Preenchimento manual'),
-}
-
 
 def _data(s):
     """dd/mm/aaaa -> date, ou None."""
@@ -281,38 +269,54 @@ def importar_periodo(db: Session, competencia: str, *, contab_livro: str, contab
     cfop_sai = compara_cfop(dime['saidas'], raicms['saidas'], ecomet_s_ok)
     _registra_divergencias_cfop(db, periodo.id, cfop_sai, 'saida')
 
-    # ---- Apuracao normal, lado contabilidade (Dime) - como ja' era antes de 10/09/2026 ----
+    # ---- Apuracao normal, lado contabilidade - reconstruida em 14/09/2026 seguindo a estrutura
+    # real da aba "ICMS NORMAL" da planilha que o Victor preenche a mao (`Apuração ICMS Nacional
+    # e Importado - 08-2026.xlsx`, anexada por ele), nao mais a suposicao de 10/09/2026. Achado
+    # ao comparar com o arquivo real: a planilha NAO usa "Estorno de credito presumido"/"Estorno
+    # de ICMS s/devolucao" (Dime 09/036 e 09/038) nem "Credito presumido TTD 409"/"Segregacao dos
+    # debitos" (Dime 09/075 e 09/076) na aba ICMS NORMAL - esses efeitos ja' estao embutidos na
+    # linha "Estorno de debitos" (item 3, ver mais abaixo), que vem calculado da propria apuracao
+    # TTD (`ap.previa()`), nao da Previa Dime. Incluir esses codigos aqui de novo somaria o mesmo
+    # efeito duas vezes. Da mesma forma, "DIFAL - diferencial de aliquota" virou duas linhas
+    # separadas (DIFAL ATIVO / DIFAL USO E CONSUMO, como na planilha real) - o codigo 04/020 foi
+    # suposto para "ativo" e 04/030 para "uso e consumo" por serem os dois codigos que a Previa
+    # Dime ja' trazia somados aqui antes; **nao confirmado com o Victor**, vale ele conferir no
+    # primeiro fechamento real.
+    #
+    # Tambem mudou: TODAS as linhas abaixo (inclusive Debito do ICMS nas saidas, Credito do ICMS
+    # nas entradas e Saldo credor do periodo anterior) agora sao `editavel=True` - na planilha
+    # real, C2/C6 vem digitados a mao do Livro Fiscal Ecomet (nao da Dime) e C10 esta' marcada
+    # "inserido manualmente". O valor da Dime continua servindo de sugestao inicial (pre-
+    # preenchido em `valor`); quem decide se usa ou corrige e' quem fecha o mes, pela tela nova de
+    # preenchimento manual (POST /apuracao-linhas/{id}/valor-manual, ja' existia para Estorno de
+    # creditos/Energia/Embalagens).
     debito_saidas = g('04', '010')
     credito_entradas = g('05', '020')
     outros_debitos = [
-        ('DIFAL — diferencial de alíquota', g('04', '020') + g('04', '030')),
-        ('Outros estornos de crédito', g('04', '060')),
-        ('Estorno de crédito presumido — sub-apuração TTD', g('09', '036')),
-        ('Estorno de ICMS s/ devolução — sub-apuração TTD', g('09', '038')),
-        ('Estorno de créditos', 0.0),
+        ('DIFAL ativo', g('04', '020'),
+         'Sugestão: Dime 04/020 — confirme (planilha real separa "ativo" de "uso e consumo", '
+         'suposição não confirmada com o Victor)'),
+        ('DIFAL uso e consumo', g('04', '030'), 'Sugestão: Dime 04/030 — confirme'),
+        ('Estorno de créditos', 0.0, 'Preenchimento manual — sem fonte automática mapeada'),
     ]
     outros_creditos = [
-        ('CIAP', ciap),
-        ('Crédito presumido TTD 409 (DCIP)', g('09', '075') - ciap),
-        ('Segregação dos débitos de saídas com crédito presumido', g('09', '076')),
-        ('Energia', 0.0),
-        ('Embalagens', 0.0),
+        ('CIAP', ciap, 'Sugestão: informado na importação (campo CIAP) — confirme'),
+        ('Energia', 0.0, 'Preenchimento manual'),
+        ('Embalagens', 0.0, 'Preenchimento manual'),
     ]
-    _linha('contabilidade', 'debito', 1, 'Débito do ICMS nas saídas', debito_saidas, 'Dime 04/010')
-    for i, (rotulo, valor) in enumerate(outros_debitos, start=1):
-        editavel = i == 5   # "Estorno de créditos" (aba ICMS NORMAL, linha C4) - sem fonte
-                            # automatica mapeada ainda (achado em 10/09/2026, ver claude/
-                            # planilha-apuracao-icms-manual.md) - fica em aberto pra preencher
-                            # a mao ate' um documento cobrir esse dado.
-        origem_texto = (ROTULOS_APURACAO[('outros_debitos', i)][1] if not editavel
-                        else 'Preenchimento manual — ainda sem fonte automática mapeada')
-        _linha('contabilidade', 'outros_debitos', i, rotulo, valor, origem_texto, editavel)
-    _linha('contabilidade', 'credito', 1, 'Crédito do ICMS nas entradas', credito_entradas, 'Dime 05/020')
-    for i, (rotulo, valor) in enumerate(outros_creditos, start=1):
-        _linha('contabilidade', 'outros_creditos', i, rotulo, valor,
-              ROTULOS_APURACAO[('outros_creditos', i)][1], editavel=(rotulo in ('Energia', 'Embalagens')))
+    _linha('contabilidade', 'debito', 1, 'Débito do ICMS nas saídas', debito_saidas,
+          'Sugestão: Dime 04/010 — planilha real usa o total do Livro Fiscal Ecomet, confirme',
+          editavel=True)
+    for i, (rotulo, valor, origem_texto) in enumerate(outros_debitos, start=1):
+        _linha('contabilidade', 'outros_debitos', i, rotulo, valor, origem_texto, editavel=True)
+    _linha('contabilidade', 'credito', 1, 'Crédito do ICMS nas entradas', credito_entradas,
+          'Sugestão: Dime 05/020 — planilha real usa o total do Livro Fiscal Ecomet, confirme',
+          editavel=True)
+    for i, (rotulo, valor, origem_texto) in enumerate(outros_creditos, start=1):
+        _linha('contabilidade', 'outros_creditos', i, rotulo, valor, origem_texto, editavel=True)
     _linha('contabilidade', 'credito', 2, 'Saldo credor do período anterior',
-          periodo.saldo_credor_anterior or 0.0, 'Dime 05/010')
+          periodo.saldo_credor_anterior or 0.0, 'Sugestão: Dime 05/010 — confirme (planilha real: '
+          'inserido manualmente)', editavel=True)
 
     def _val(grupo, ordem, base):
         """Valor efetivo (manual, se ja' foi corrigido; senao o derivado do documento) de uma
@@ -324,13 +328,15 @@ def importar_periodo(db: Session, competencia: str, *, contab_livro: str, contab
         return float(manual) if manual is not None else base
 
     total_debitos = (_val('debito', 1, debito_saidas)
-                     + sum(_val('outros_debitos', i, v) for i, (_, v) in enumerate(outros_debitos, start=1)))
+                     + sum(_val('outros_debitos', i, v)
+                          for i, (_, v, _t) in enumerate(outros_debitos, start=1)))
     total_creditos = (_val('credito', 1, credito_entradas)
-                      + sum(_val('outros_creditos', i, v) for i, (_, v) in enumerate(outros_creditos, start=1))
+                      + sum(_val('outros_creditos', i, v)
+                           for i, (_, v, _t) in enumerate(outros_creditos, start=1))
                       + _val('credito', 2, periodo.saldo_credor_anterior or 0.0))
     saldo_contab = round(total_creditos - total_debitos, 2)
     _linha('contabilidade', 'saldo', 1, 'Saldo credor para o mês seguinte', saldo_contab,
-          'Dime 09/998 (referência oficial)')
+          'Calculado — soma das linhas acima, já com as correções manuais aplicadas')
 
     # ---- Apuracao normal, lado empresa (RAICMS/Livro Fiscal) - novo em 10/09/2026 ----
     # So' os 4 totais que ja' dao pra derivar do que o parser extrai hoje (conferido contra a

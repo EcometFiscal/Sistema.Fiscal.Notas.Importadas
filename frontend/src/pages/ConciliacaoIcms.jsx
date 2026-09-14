@@ -52,6 +52,44 @@ function ValorManual({ linha, aoSalvar }) {
   )
 }
 
+const ORDEM_GRUPO = ['debito', 'outros_debitos', 'credito', 'outros_creditos', 'saldo']
+
+function PreenchimentoManual({ linhas, aoSalvar }) {
+  const editaveis = (linhas || []).filter((l) => l.origem === 'contabilidade' && l.editavel)
+    .sort((a, b) => ORDEM_GRUPO.indexOf(a.grupo) - ORDEM_GRUPO.indexOf(b.grupo) || a.ordem - b.ordem)
+  if (!editaveis.length) return null
+  return (
+    <div className="cartao">
+      <h2>Preenchimento manual — ICMS Normal</h2>
+      <p className="ajuda">
+        Campos que a aba "ICMS NORMAL" do Excel unificado usa e que, na planilha real que você
+        preenche hoje, são digitados à mão (débito e crédito totais do Livro Fiscal Ecomet, DIFAL,
+        CIAP, Energia, Embalagens, saldo credor do período anterior, estorno de créditos). Quando a
+        Prévia Dime já importada trouxer um valor, ele aparece abaixo como sugestão em "valor
+        atual" até você preencher aqui — depois de preenchido, o valor digitado sobrevive a uma
+        reimportação da competência (só muda de novo se você mesmo corrigir de novo).
+      </p>
+      <div className="rolagem">
+        <table>
+          <thead><tr><th>Campo</th><th className="dir">Valor atual</th><th>Origem</th><th>Ação</th></tr></thead>
+          <tbody>
+            {editaveis.map((l) => (
+              <tr key={l.id}>
+                <td>{l.rotulo}</td>
+                <td className="dir num" style={{ fontWeight: 600 }}>{rs(l.valor_efetivo)}</td>
+                <td style={{ fontSize: 12, color: 'var(--cinza)' }}>
+                  {l.valor_manual != null ? 'preenchido manualmente' : (l.origem_texto || '—')}
+                </td>
+                <td><ValorManual linha={l} aoSalvar={aoSalvar} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
 function Justificar({ divergencia, aoSalvar }) {
   const [aberto, setAberto] = useState(false)
   const [texto, setTexto] = useState(divergencia.justificativa || '')
@@ -537,6 +575,8 @@ export default function ConciliacaoIcms() {
               </table>
             </div>
           </div>
+
+          <PreenchimentoManual linhas={dados?.apuracao} aoSalvar={atualizarTudo} />
 
           <div className="cartao">
             <h2>Apuração</h2>

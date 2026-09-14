@@ -61,10 +61,9 @@ def conciliacao(competencia: str, db: Session = Depends(get_db)):
 
 @router.get("/fechamento-icms/{competencia}")
 def fechamento_icms(competencia: str, db: Session = Depends(get_db)):
-    """Planilha unificada (pedido do Victor, 10/09/2026): as abas de Apuração Importado (TTD)
-    mais a aba nova "ICMS NORMAL" (contabilidade × empresa × diferença + relatório de
-    diferenças) - equivalente à planilha manual que a empresa preenche hoje pra fechar o ICMS
-    do mês, agora montada a partir dos dados já importados no sistema. Funciona mesmo sem a
+    """Planilha unificada: as abas de Apuração Importado (TTD) mais a aba "ICMS NORMAL",
+    reconstruída em 14/09/2026 para seguir a estrutura e as fórmulas da planilha manual real que
+    o Victor preenche hoje (ver services/fechamento_icms_unificado.py). Funciona mesmo sem a
     competência estar em Conciliação de ICMS (a aba "Saída Importado" sai normal); a aba "ICMS
     NORMAL" só sai completa se a competência também tiver sido importada lá."""
     p = db.execute(select(ConcPeriodo).where(ConcPeriodo.competencia == competencia)
