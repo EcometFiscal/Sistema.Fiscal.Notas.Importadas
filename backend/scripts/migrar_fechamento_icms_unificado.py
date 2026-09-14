@@ -43,6 +43,12 @@ def main():
         con.execute(text(
             "ALTER TABLE conc_apuracao_linha ADD CONSTRAINT ck_concapur_origem "
             "CHECK (origem in ('contabilidade','empresa'))"))
+        # ix_concapur_unico foi criado originalmente como UNIQUE CONSTRAINT, entao o Postgres
+        # recusa DROP INDEX direto nele (erro 2BP01) - precisa dropar a constraint primeiro. O
+        # DROP INDEX que sobra e' so' rede de seguranca caso ele exista como indice puro em algum
+        # ambiente.
+        con.execute(text(
+            "ALTER TABLE conc_apuracao_linha DROP CONSTRAINT IF EXISTS ix_concapur_unico"))
         con.execute(text(
             "DROP INDEX IF EXISTS ix_concapur_unico"))
         con.execute(text(

@@ -30,5 +30,10 @@ ALTER TABLE conc_apuracao_linha ADD COLUMN IF NOT EXISTS valor_manual NUMERIC(15
 ALTER TABLE conc_apuracao_linha DROP CONSTRAINT IF EXISTS ck_concapur_origem;
 ALTER TABLE conc_apuracao_linha ADD CONSTRAINT ck_concapur_origem CHECK (origem in ('contabilidade','empresa'));
 
+-- ix_concapur_unico foi criado originalmente como UNIQUE CONSTRAINT (nao como indice solto),
+-- entao o Postgres recusa DROP INDEX direto nele (erro 2BP01: "cannot drop index ... because
+-- constraint ... requires it") - precisa dropar a constraint primeiro. O DROP INDEX que sobra
+-- e' so' uma rede de seguranca pro caso de, num outro ambiente, ele ja' existir como indice puro.
+ALTER TABLE conc_apuracao_linha DROP CONSTRAINT IF EXISTS ix_concapur_unico;
 DROP INDEX IF EXISTS ix_concapur_unico;
 CREATE UNIQUE INDEX IF NOT EXISTS ix_concapur_unico ON conc_apuracao_linha (periodo_id, origem, grupo, ordem);
