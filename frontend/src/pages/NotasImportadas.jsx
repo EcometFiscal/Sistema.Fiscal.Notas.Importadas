@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { api, kg, rs, pct, data as fdata } from '../api'
 
 // Todas as NF-e que ja' entraram por pacote, inclusive as que o sistema deixou de fora da
@@ -19,6 +19,7 @@ const ROTULO = { importada: 'utilizada', complementada: 'complementada', incluid
 
 function Inclusao({ arquivo, aoFechar, aoIncluir }) {
   const [detalhe, setDetalhe] = useState(null)
+  const caixa = useRef(null)
   const [blocos, setBlocos] = useState([])
   const [justificativa, setJustificativa] = useState('')
   const [bloco, setBloco] = useState('')
@@ -26,8 +27,12 @@ function Inclusao({ arquivo, aoFechar, aoIncluir }) {
   const [enviando, setEnviando] = useState(false)
 
   useEffect(() => {
+    setDetalhe(null); setErro(null); setJustificativa(''); setBloco('')
     api.arquivoImportado(arquivo.id).then(setDetalhe)
-    api.blocos().then((b) => setBlocos(b.blocos))
+      .catch((ex) => setErro(ex.corpo?.detail?.mensagem || 'Não foi possível carregar os itens da nota.'))
+    api.blocos().then((b) => setBlocos(b.blocos)).catch(() => {})
+    // O painel abre acima da lista: leva a tela ate' ele, senao o clique parece nao fazer nada.
+    caixa.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }, [arquivo.id])
 
   async function incluir() {
@@ -43,8 +48,8 @@ function Inclusao({ arquivo, aoFechar, aoIncluir }) {
   }
 
   return (
-    <div className="cartao">
-      <h2>NF {arquivo.numero} · {arquivo.tipo === 'S' ? 'saída' : arquivo.tipo === 'E' ? 'entrada' : '—'}
+    <div className="cartao" ref={caixa} style={{ outline: '2px solid var(--laranja-border)' }}>
+      <h2>Incluir NF {arquivo.numero} · {arquivo.tipo === 'S' ? 'saída' : arquivo.tipo === 'E' ? 'entrada' : '—'}
         {' '}· {fdata(arquivo.data_emissao)}</h2>
       <p className="ajuda">
         {arquivo.emitente} → {arquivo.destinatario}
@@ -53,6 +58,7 @@ function Inclusao({ arquivo, aoFechar, aoIncluir }) {
       {arquivo.motivo && (
         <div className="aviso alerta"><b>Por que não foi utilizada</b>{arquivo.motivo}</div>
       )}
+      {!detalhe && !erro && <p className="ajuda">carregando os itens da nota…</p>}
       {detalhe?.itens?.length > 0 && (
         <div className="rolagem">
           <table>
@@ -124,6 +130,13 @@ export default function NotasImportadas({ recarga, aoMudar }) {
 
   return (
     <>
+      {aberta && (
+        <Inclusao arquivo={aberta} aoFechar={() => setAberta(null)}
+                  aoIncluir={() => {
+                    setMsg(`NF ${aberta.numero} entrou no estoque e na apuração. A inclusão aparece em Pendências para conferência.`)
+                    setAberta(null); carregar(); aoMudar?.()
+                  }} />
+      )}
       <div className="cartao">
         <h2>Notas importadas</h2>
         <p className="ajuda">
@@ -166,7 +179,7 @@ export default function NotasImportadas({ recarga, aoMudar }) {
             </tr></thead>
             <tbody>
               {linhas.map((l) => (
-                <tr key={l.id}>
+                <tr key={l.id} style={aberta?.id === l.id ? { background: 'var(--laranja-bg)' } : undefined}>
                   <td className="num">{fdata(l.data_emissao)}</td>
                   <td>{l.tipo === 'S' ? 'saída' : l.tipo === 'E' ? 'entrada' : '—'}</td>
                   <td className="num">{l.numero ?? '—'}</td>
@@ -180,7 +193,9 @@ export default function NotasImportadas({ recarga, aoMudar }) {
                   </td>
                   <td className="dir">
                     {l.pode_incluir && (
-                      <button className="leve" onClick={() => { setAberta(l); setMsg(null) }}>incluir…</button>
+                      <button type="button" className="leve" onClick={() => { setAberta(l); setMsg(null) }}>
+                        {aberta?.id === l.id ? 'aberta acima ↑' : 'incluir…'}
+                      </button>
                     )}
                     {!l.pode_incluir && l.nota_id == null && !l.tem_xml &&
                       ['ignorada', 'pendente'].includes(l.situacao) && (
@@ -200,13 +215,6 @@ export default function NotasImportadas({ recarga, aoMudar }) {
           </table>
         </div>
       </div>
-      {aberta && (
-        <Inclusao arquivo={aberta} aoFechar={() => setAberta(null)}
-                  aoIncluir={() => {
-                    setMsg(`NF ${aberta.numero} entrou no estoque e na apuração. A inclusão aparece em Pendências para conferência.`)
-                    setAberta(null); carregar(); aoMudar?.()
-                  }} />
-      )}
     </>
   )
 }
