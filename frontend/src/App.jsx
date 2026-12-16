@@ -8,9 +8,12 @@ import Excecoes from './pages/Excecoes'
 import Regras from './pages/Regras'
 import Importar from './pages/Importar'
 import ConciliacaoIcms from './pages/ConciliacaoIcms'
+import NotasImportadas from './pages/NotasImportadas'
+import Parceiros from './pages/Parceiros'
 
-// Cada secao do menu lateral pode ter sub-abas (o segundo elemento). "Importação XML" fica sem
-// sub-aba de proposito: e' so' entrada de dados, nada mais mora la'. "Conciliação ICMS" e' o
+// Cada secao do menu lateral pode ter sub-abas (o segundo elemento). "Importação XML" ganhou a
+// sub-aba "Notas importadas" em 16/12/2026: lista tudo o que veio nos pacotes, inclusive o que
+// ficou de fora, com inclusao manual. "Conciliação ICMS" e' o
 // ICMS normal da empresa toda (contabilidade x Ecomet/SAGI) - modulo separado do TTD 409 de
 // importados acima, sem nenhum dado em comum entre os dois.
 const SECOES = [
@@ -25,7 +28,11 @@ const SECOES = [
     ['notas', 'Notas lançadas'],
     ['excecoes', 'Pendências'],
   ]],
-  ['importacao_xml', 'Importação XML', null],
+  ['importacao_xml', 'Importação XML', [
+    ['importar', 'Importar pacote'],
+    ['notas_importadas', 'Notas importadas'],
+  ]],
+  ['cadastros', 'Clientes e fornecedores', null],
   ['conciliacao_icms', 'Conciliação ICMS', null],
 ]
 
@@ -108,7 +115,11 @@ export default function App() {
             <Notas recarga={recarga} aoMudar={atualizar} />}
           {secao === 'estoque_importado' && abaAtiva === 'excecoes' && <Excecoes recarga={recarga} />}
 
-          {secao === 'importacao_xml' && <Importar aoImportar={atualizar} />}
+          {secao === 'importacao_xml' && abaAtiva === 'importar' && <Importar aoImportar={atualizar} />}
+          {secao === 'importacao_xml' && abaAtiva === 'notas_importadas' &&
+            <NotasImportadas recarga={recarga} aoMudar={atualizar} />}
+
+          {secao === 'cadastros' && <Parceiros />}
 
           {secao === 'conciliacao_icms' && <ConciliacaoIcms />}
         </main>

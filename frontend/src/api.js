@@ -28,7 +28,14 @@ async function req(caminho, opcoes = {}) {
 export const api = {
   resumo: () => req('/resumo'),
   produtos: () => req('/produtos'),
-  parceiros: (q = '') => req(`/parceiros?limite=30${q ? `&q=${encodeURIComponent(q)}` : ''}`),
+  parceiros: (q = '', { papel = '', limite = 50 } = {}) =>
+    req('/parceiros?' + new URLSearchParams({ limite, ...(q ? { q } : {}), ...(papel ? { papel } : {}) })),
+  criarParceiro: (p) => req('/parceiros', { method: 'POST', body: JSON.stringify(p) }),
+  editarParceiro: (id, p) => req(`/parceiros/${id}`, { method: 'PUT', body: JSON.stringify(p) }),
+  arquivosImportados: (p = {}) => req('/importar/arquivos?' + new URLSearchParams(p)),
+  arquivoImportado: (id) => req(`/importar/arquivos/${id}`),
+  incluirArquivo: (id, dados) =>
+    req(`/importar/arquivos/${id}/incluir`, { method: 'POST', body: JSON.stringify(dados) }),
   blocos: (uf) => req(`/blocos${uf ? `?uf=${uf}` : ''}`),
   saldo: (id, data) => req(`/estoque/saldo/${id}${data ? `?data=${data}` : ''}`),
   posicao: (ate) => req(`/estoque/posicao?cobertura=false${ate ? `&ate=${ate}` : ''}`),

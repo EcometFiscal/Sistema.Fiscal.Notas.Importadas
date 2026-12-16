@@ -21,6 +21,11 @@ def _planilhas_existem() -> bool:
     return os.path.isfile(ESTOQUE) and os.path.isfile(APURACAO)
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "sem_planilha: roda tambem sem os arquivos originais, "
+                                       "sobre um banco vazio")
+
+
 def pytest_collection_modifyitems(config, items):
     """A suite roda sobre os 6 anos migrados. Sem os dois arquivos originais nao ha' base para
     conferir contra - a integracao continua (CI, maquina nova), mas dizendo o que pulou e por que."""
@@ -30,18 +35,34 @@ def pytest_collection_modifyitems(config, items):
         "Os dois arquivos originais nao estao neste ambiente. Aponte ARQ_ESTOQUE e ARQ_APURACAO "
         "para a planilha de estoque e a de apuracao, ou coloque-as em planilhas/."))
     for item in items:
-        item.add_marker(motivo)
+        if item.get_closest_marker("sem_planilha") is None:
+            item.add_marker(motivo)
 
 
-@pytest.fixture(scope="session", autouse=True)
-def base_carregada():
-    if not _planilhas_existem():
-        yield
-        return
+def _recriar_banco():
     nome = DB_TESTE.rsplit("/", 1)[-1]
     for sql in (f'DROP DATABASE IF EXISTS {nome}', f'CREATE DATABASE {nome} OWNER lastro'):
         subprocess.run(["psql", "-U", "lastro", "-h", "localhost", "-d", "postgres", "-c", sql],
                        check=True, capture_output=True, env={**os.environ, "PGPASSWORD": "lastro"})
+
+
+@pytest.fixture(scope="session", autouse=True)
+def base_carregada(request):
+    if not _planilhas_existem():
+        # Sem a base historica, so' os testes marcados sem_planilha rodam - sobre um banco vazio
+        # com o schema e as aliquotas do TTD.
+        if any(i.get_closest_marker("sem_planilha") for i in request.session.items):
+            _recriar_banco()
+            from app.db import Base, SessionLocal, engine
+            from app.services.apuracao import backfill_ncm_produtos, semear_regras
+            Base.metadata.create_all(engine)
+            with SessionLocal() as s:
+                semear_regras(s)
+                backfill_ncm_produtos(s)
+                s.commit()
+        yield
+        return
+    _recriar_banco()
     subprocess.run([sys.executable, "-m", "scripts.seed_historico",
                     "--estoque", ESTOQUE, "--apuracao", APURACAO],
                    check=True, cwd=RAIZ, capture_output=True,

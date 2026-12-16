@@ -129,8 +129,26 @@ def derivar_bloco(db: Session, ncm: str | None, uf_contraparte: str | None, data
     return r.bloco, motivo
 
 
+CAMPOS_CADASTRO = ("ie", "endereco", "bairro", "municipio", "cep", "telefone", "email", "pais",
+                   "id_estrangeiro")
+LIMITE_CAMPO = {"ie": 20, "bairro": 80, "municipio": 80, "cep": 8, "telefone": 20, "email": 160,
+                "pais": 60, "id_estrangeiro": 60}
+
+
+def _completar_cadastro(p: Parceiro, cadastro: dict | None):
+    """Preenche no parceiro os dados cadastrais do XML que ainda estao vazios. Nunca sobrescreve
+    o que ja' existe - um dado corrigido a mao no cadastro nao volta a ficar errado a cada
+    pacote importado."""
+    for campo in CAMPOS_CADASTRO:
+        valor = (cadastro or {}).get(campo)
+        if valor and not getattr(p, campo):
+            limite = LIMITE_CAMPO.get(campo)
+            setattr(p, campo, valor[:limite] if limite else valor)
+
+
 def _parceiro(db: Session, cnpj: str | None, nome: str | None, uf: str | None,
-              exterior: bool, papel: str, cache: "CacheLote | None" = None) -> Parceiro | None:
+              exterior: bool, papel: str, cache: "CacheLote | None" = None,
+              cadastro: dict | None = None) -> Parceiro | None:
     """Casa por CNPJ; se nao houver, casa pelo nome e APROVEITA para gravar o CNPJ que faltava
     nos 60 parceiros vindos da planilha."""
     nome_limpo = " ".join((nome or "").replace("\xa0", " ").split()).upper() or None
@@ -156,8 +174,9 @@ def _parceiro(db: Session, cnpj: str | None, nome: str | None, uf: str | None,
     if p is None:
         if not nome_limpo:
             return None
-        p = Parceiro(nome=nome_limpo, cnpj=cnpj, uf=uf, exterior=exterior, papel=papel,
+        p = Parceiro(nome=nome_limpo[:160], cnpj=cnpj, uf=uf, exterior=exterior, papel=papel,
                      status="do_xml")
+        _completar_cadastro(p, cadastro)
         db.add(p)
         db.flush()
         if cache is not None:
@@ -171,9 +190,32 @@ def _parceiro(db: Session, cnpj: str | None, nome: str | None, uf: str | None,
             cache.parceiros_cnpj[cnpj] = p
     if uf and not p.uf:
         p.uf = uf
-    if p.papel and papel and p.papel != papel:
+    if exterior and not p.exterior:
+        p.exterior = True
+    if not p.papel and papel:
+        p.papel = papel
+    elif p.papel and papel and p.papel != papel:
         p.papel = "ambos"
+    _completar_cadastro(p, cadastro)
     return p
+
+
+def cadastrar_contraparte(db: Session, nf: NotaFiscal, cnpj_nosso: str | None,
+                          cache: "CacheLote | None" = None) -> Parceiro | None:
+    """Cadastra (ou completa) o cliente/fornecedor de QUALQUER NF-e do pacote em que o
+    estabelecimento aparece - inclusive as que ficam fora da apuracao do TTD (16/12/2026: o
+    cadastro serve tambem para lancamento avulso). Quem nao e' a gente e' a contraparte; o papel
+    sai do sentido da operacao: nossa saida -> cliente, qualquer entrada -> fornecedor."""
+    if not cnpj_nosso:
+        return None
+    if nf.emit_cnpj == cnpj_nosso:
+        papel = "cliente" if nf.tipo_nf == "1" else "fornecedor"
+        return _parceiro(db, nf.dest_cnpj, nf.dest_nome, nf.dest_uf, nf.dest_exterior, papel,
+                         cache, nf.dest_cadastro)
+    if nf.dest_cnpj == cnpj_nosso:
+        return _parceiro(db, nf.emit_cnpj, nf.emit_nome, nf.emit_uf, False, "fornecedor", cache,
+                         nf.emit_cadastro)
+    return None
 
 
 def _produto(db: Session, descricao: str, ncm: str | None,
@@ -266,8 +308,8 @@ def buscar_candidatas_historico(db: Session, nf: NotaFiscal, tipo: str,
 
 
 def _dados_fiscais_item(db: Session, item, tipo: str, natureza: str, uf_contraparte: str | None,
-                        data: dt.date,
-                        cache: "CacheLote | None" = None) -> tuple[Produto, str | None, list[str]]:
+                        data: dt.date, cache: "CacheLote | None" = None, forcar: bool = False,
+                        bloco_manual: str | None = None) -> tuple[Produto, str | None, list[str]]:
     """Produto, bloco do TTD e pendencias de um item do XML. Usada tanto para nota nova quanto
     para complementar uma nota migrada - as duas trilhas nunca podem divergir na regra que
     decide o bloco, ou a apuracao do historico complementado deixa de bater com a planilha."""
@@ -275,12 +317,17 @@ def _dados_fiscais_item(db: Session, item, tipo: str, natureza: str, uf_contrapa
     pendencias = [aviso] if aviso else []
     bloco = None
     origem_importada = (item.origem or "") in ORIGEM_IMPORTADA_TTD
-    if not origem_importada:
+    if not origem_importada and not forcar:
         pendencias.append(
             f"Item {item.numero}: origem {item.origem or 'nao informada'} nao e' mercadoria "
             "importada (TTD exige orig 1 ou 6) - fora da apuracao do TTD.")
     elif tipo == "S" or natureza == "DEVOLUCAO":
         bloco, motivo = derivar_bloco(db, item.ncm, uf_contraparte, data, item.aliquota)
+        if bloco is None and bloco_manual:
+            # Inclusao manual: o usuario escolheu o bloco para o que a tabela do TTD nao cobre.
+            bloco = bloco_manual
+            motivo = (f"{motivo + ' - ' if motivo else ''}bloco {bloco_manual} escolhido "
+                      "manualmente na inclusao da nota.")
         if motivo:
             pendencias.append(f"Item {item.numero}: {motivo}")
     return produto, bloco, pendencias
@@ -288,7 +335,8 @@ def _dados_fiscais_item(db: Session, item, tipo: str, natureza: str, uf_contrapa
 
 def _agrupar_itens_por_produto(db: Session, nf: NotaFiscal, tipo: str, natureza: str,
                                uf_contraparte: str | None,
-                               cache: "CacheLote | None" = None) -> tuple[dict[int, dict], list[str]]:
+                               cache: "CacheLote | None" = None, forcar: bool = False,
+                               bloco_manual: str | None = None) -> tuple[dict[int, dict], list[str]]:
     """Agrupa os itens do XML pelo produto que _dados_fiscais_item resolve. A granularidade do
     lote no XML nao importa pra casar com a nota migrada (a planilha so' tem um item por
     produto) - Victor, 28/08/2026. Produto/NCM/origem/aliquota/CST/bloco inconsistentes entre
@@ -297,7 +345,7 @@ def _agrupar_itens_por_produto(db: Session, nf: NotaFiscal, tipo: str, natureza:
     pendencias: list[str] = []
     for item in nf.itens:
         produto, bloco, avisos = _dados_fiscais_item(db, item, tipo, natureza, uf_contraparte,
-                                                      nf.data_emissao, cache)
+                                                      nf.data_emissao, cache, forcar, bloco_manual)
         pendencias.extend(avisos)
         fiscal = (item.ncm, item.origem, item.aliquota, item.cst, bloco)
         g = grupos.get(produto.id)
@@ -321,7 +369,8 @@ def _agrupar_itens_por_produto(db: Session, nf: NotaFiscal, tipo: str, natureza:
 def complementar_historico(db: Session, nota: Nota, nf: NotaFiscal, cfop: str, natureza: str,
                            uf_contraparte: str | None, usuario: str, cnpj_nosso: str | None = None,
                            cache: "CacheLote | None" = None,
-                           avisos_extra: list[str] = ()) -> Resultado:
+                           avisos_extra: list[str] = (), forcar: bool = False,
+                           bloco_manual: str | None = None) -> Resultado:
     """Preenche numa nota migrada da planilha os campos fiscais que so' o XML tem: chave de
     acesso, CFOP, natureza e, por item, NCM/origem/aliquota/CST/bloco. Quantidade e valor sao
     intocaveis - o que a planilha trouxe sobre peso e dinheiro e' o que vale pro estoque e pra
@@ -347,7 +396,8 @@ def complementar_historico(db: Session, nota: Nota, nf: NotaFiscal, cfop: str, n
         if uf_contraparte and not nota.parceiro.uf:
             nota.parceiro.uf = uf_contraparte
 
-    grupos, avisos = _agrupar_itens_por_produto(db, nf, nota.tipo, natureza, uf_contraparte, cache)
+    grupos, avisos = _agrupar_itens_por_produto(db, nf, nota.tipo, natureza, uf_contraparte, cache,
+                                                forcar, bloco_manual)
     pendencias.extend(avisos)
 
     usados: set[int] = set()
@@ -389,7 +439,12 @@ def complementar_historico(db: Session, nota: Nota, nf: NotaFiscal, cfop: str, n
 
 
 def importar_nota(db: Session, nf: NotaFiscal, usuario: str, origem: str,
-                  cache: "CacheLote | None" = None) -> Resultado:
+                  cache: "CacheLote | None" = None, forcar: bool = False,
+                  bloco_manual: str | None = None) -> Resultado:
+    """forcar=True e' a inclusao manual de uma nota que a importacao deixou de fora (tela
+    "Notas importadas"): pula so' os filtros de ESCOPO (CFOP 3949, origem nao importada, NCM
+    fora da tabela). As travas de integridade continuam valendo: chave repetida, nota nao
+    autorizada, nota que nao e' do estabelecimento, competencia fechada e data futura."""
     cnpj_nosso = cache.cnpj if cache is not None else cnpj_empresa(db)
     if not cnpj_nosso:
         return Resultado("", "erro", "CNPJ da empresa nao configurado - defina em /api/configuracao")
@@ -409,17 +464,17 @@ def importar_nota(db: Session, nf: NotaFiscal, usuario: str, origem: str,
         return Resultado("", "ignorada", f"Protocolo com cStat {nf.situacao} (nao autorizada)",
                          nf.chave, nf.numero)
 
-    if nf.cfop_principal == CFOP_DESDOBRAMENTO_IGNORAR:
+    if nf.cfop_principal == CFOP_DESDOBRAMENTO_IGNORAR and not forcar:
         return Resultado("", "ignorada", (
             "CFOP 3949: desdobramento de uma NF-e de importacao (CFOP 3102) ja contabilizada "
             "por ela mesma - ignorada para nao duplicar a entrada."), nf.chave, nf.numero)
 
-    if not any((item.origem or "") in ORIGEM_IMPORTADA_TTD for item in nf.itens):
+    if not forcar and not any((item.origem or "") in ORIGEM_IMPORTADA_TTD for item in nf.itens):
         return Resultado("", "ignorada",
                          "Nenhum item com origem de mercadoria importada (orig 1 ou 6)",
                          nf.chave, nf.numero)
 
-    if not any((item.ncm or "") in NCM_METAL_CONHECIDO for item in nf.itens):
+    if not forcar and not any((item.ncm or "") in NCM_METAL_CONHECIDO for item in nf.itens):
         return Resultado("", "ignorada", (
             "Nenhum item com NCM de sucata metalica do TTD - nota de equipamento ou mercadoria "
             "fora do escopo do sistema, ignorada."), nf.chave, nf.numero)
@@ -427,10 +482,11 @@ def importar_nota(db: Session, nf: NotaFiscal, usuario: str, origem: str,
     if nf.emit_cnpj == cnpj_nosso:
         tipo = "S" if nf.tipo_nf == "1" else "E"
         parceiro = _parceiro(db, nf.dest_cnpj, nf.dest_nome, nf.dest_uf, nf.dest_exterior,
-                             "cliente" if tipo == "S" else "fornecedor", cache)
+                             "cliente" if tipo == "S" else "fornecedor", cache, nf.dest_cadastro)
     elif nf.dest_cnpj == cnpj_nosso:
         tipo = "E"
-        parceiro = _parceiro(db, nf.emit_cnpj, nf.emit_nome, nf.emit_uf, False, "fornecedor", cache)
+        parceiro = _parceiro(db, nf.emit_cnpj, nf.emit_nome, nf.emit_uf, False, "fornecedor", cache,
+                             nf.emit_cadastro)
     else:
         return Resultado("", "ignorada",
                          "NF-e nao e' do estabelecimento (nem emitente nem destinatario)",
@@ -486,7 +542,8 @@ def importar_nota(db: Session, nf: NotaFiscal, usuario: str, origem: str,
             cache.historico_index[(tipo, nf.numero, nf.serie or "1", nf.data_emissao)] = []
             cache.chaves[nf.chave] = (candidatas[0].id, tipo)
         return complementar_historico(db, candidatas[0], nf, cfop, natureza, uf_contraparte,
-                                      usuario, cnpj_nosso, cache, avisos_extra=avisos_natureza)
+                                      usuario, cnpj_nosso, cache, avisos_extra=avisos_natureza,
+                                      forcar=forcar, bloco_manual=bloco_manual)
     if len(candidatas) > 1:
         nums = ", ".join(f"#{n.id} (NF {n.numero})" for n in candidatas)
         db.add(Excecao(tipo="casamento_ambiguo", descricao=(
@@ -512,7 +569,7 @@ def importar_nota(db: Session, nf: NotaFiscal, usuario: str, origem: str,
     produtos = []
     for item in nf.itens:
         produto, bloco, avisos = _dados_fiscais_item(db, item, tipo, natureza, uf_contraparte,
-                                                      nf.data_emissao, cache)
+                                                      nf.data_emissao, cache, forcar, bloco_manual)
         pendencias.extend(avisos)
         db.add(NotaItem(nota_id=nota.id, produto_id=produto.id, ncm=item.ncm,
                         origem_merc=item.origem, quantidade=item.quantidade, valor=item.valor,
@@ -545,6 +602,88 @@ def importar_nota(db: Session, nf: NotaFiscal, usuario: str, origem: str,
     return Resultado("", "pendente" if pendencias else "importada",
                      "; ".join(pendencias) if pendencias else None,
                      nf.chave, nf.numero, tipo, nota.id)
+
+
+def _texto_xml(dados: bytes) -> str:
+    for codificacao in ("utf-8", "latin-1"):
+        try:
+            return dados.decode(codificacao)
+        except UnicodeDecodeError:
+            continue
+    return dados.decode("utf-8", errors="replace")
+
+
+def _tipo_provavel(nf: NotaFiscal, cnpj_nosso: str | None) -> str | None:
+    """Entrada ou saida do ponto de vista do estabelecimento, mesmo para nota ignorada."""
+    if cnpj_nosso and nf.emit_cnpj == cnpj_nosso:
+        return "S" if nf.tipo_nf == "1" else "E"
+    if cnpj_nosso and nf.dest_cnpj == cnpj_nosso:
+        return "E"
+    return None
+
+
+def resumo_xml(nf: NotaFiscal, dados: bytes) -> dict:
+    return dict(data_emissao=nf.data_emissao, cfop=(nf.cfop_principal or "")[:4] or None,
+                valor_total=nf.valor_total, emitente=(nf.emit_nome or "")[:160] or None,
+                destinatario=(nf.dest_nome or "")[:160] or None, xml=_texto_xml(dados))
+
+
+class ErroInclusao(Exception):
+    def __init__(self, mensagem: str):
+        super().__init__(mensagem)
+        self.mensagem = mensagem
+
+
+SITUACOES_INCLUIVEIS = ("ignorada", "pendente")
+
+
+def incluir_manual(db: Session, arquivo_id: int, usuario: str, justificativa: str,
+                   bloco: str | None = None) -> ArquivoImportado:
+    """Inclui no estoque e na apuracao uma nota do pacote que a importacao deixou de fora
+    (16/12/2026). A nota passa pelo mesmo caminho da importacao normal, so' sem os filtros de
+    escopo; a decisao fica registrada com quem incluiu e por que, e aparece em Pendencias."""
+    a = db.get(ArquivoImportado, arquivo_id)
+    if a is None:
+        raise ErroInclusao("Arquivo importado nao encontrado.")
+    if a.nota_id is not None:
+        raise ErroInclusao(f"Esta nota ja' esta' lancada (lancamento #{a.nota_id}).")
+    if a.situacao not in SITUACOES_INCLUIVEIS:
+        raise ErroInclusao(f"Nota com situacao '{a.situacao}' nao pode ser incluida manualmente.")
+    if not a.xml:
+        raise ErroInclusao("O XML desta nota nao ficou guardado (importada antes desta versao). "
+                           "Importe o pacote de novo - a nota volta para a lista com o XML.")
+    justificativa = (justificativa or "").strip()
+    if len(justificativa) < 5:
+        raise ErroInclusao("Escreva o motivo da inclusao (pelo menos 5 caracteres).")
+    if bloco is not None and bloco not in ("1", "2", "3"):
+        raise ErroInclusao("Bloco do TTD precisa ser 1, 2 ou 3.")
+    try:
+        nf = ler(a.xml)
+    except XmlInvalido as e:
+        raise ErroInclusao(f"XML ilegivel: {e}")
+
+    motivo_anterior = a.motivo
+    r = importar_nota(db, nf, usuario, f"inclusao manual (arquivo #{a.id})", forcar=True,
+                      bloco_manual=bloco)
+    if r.nota_id is None or r.situacao == "duplicada":
+        raise ErroInclusao(r.motivo or "A nota nao pode ser incluida.")
+
+    nota = db.get(Nota, r.nota_id)
+    nota.observacao = ((nota.observacao or "") + f" | incluida manualmente: {justificativa}").strip(" |")
+    a.situacao = "incluida"
+    a.nota_id = r.nota_id
+    a.tipo = r.tipo
+    a.motivo = r.motivo
+    a.incluida_em = dt.datetime.now()
+    a.incluida_por = usuario
+    a.justificativa_inclusao = justificativa
+    db.add(Excecao(tipo="inclusao_manual", nota_id=r.nota_id, criado_por=usuario,
+                   justificativa=justificativa, descricao=(
+                       f"NF {nf.numero} incluida manualmente na apuracao/estoque. Motivo "
+                       f"original da exclusao: {motivo_anterior or 'nao informado'}"
+                       + (f". Bloco {bloco} escolhido manualmente." if bloco else "."))))
+    db.flush()
+    return a
 
 
 def importar_zip(db: Session, conteudo: bytes, nome: str, usuario: str = "fiscal") -> LoteImportacao:
@@ -616,10 +755,13 @@ def importar_zip(db: Session, conteudo: bytes, nome: str, usuario: str = "fiscal
             db.add(ArquivoImportado(lote_id=lote.id, arquivo=nome_arq, situacao="erro",
                                     motivo=str(e)))
             continue
+        contraparte = cadastrar_contraparte(db, nf, cache.cnpj, cache)
         r = importar_nota(db, nf, usuario, f"zip:{nome}", cache)
         db.add(ArquivoImportado(lote_id=lote.id, arquivo=nome_arq, situacao=r.situacao,
-                                motivo=r.motivo, chave_acesso=r.chave, numero=r.numero,
-                                tipo=r.tipo, nota_id=r.nota_id))
+                                motivo=r.motivo, chave_acesso=r.chave or nf.chave,
+                                numero=r.numero or nf.numero, tipo=r.tipo or _tipo_provavel(nf, cache.cnpj),
+                                nota_id=r.nota_id, **resumo_xml(nf, dados),
+                                parceiro_id=contraparte.id if contraparte else None))
 
     for nome_arq, chave in cancelamentos:
         nota = db.execute(select(Nota).where(Nota.chave_acesso == chave)).scalars().first()

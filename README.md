@@ -137,6 +137,32 @@ pra casar com o item único que a planilha registrou — e se o produto do XML d
 planilha tinha (mesma quantidade), o XML manda: a planilha é quem estava errada. Mais de uma nota
 candidata não é escolhida sozinha; vira pendência.
 
+### Notas importadas e inclusão manual
+
+A aba **Importação XML → Notas importadas** lista todas as NF-e que vieram nos pacotes, uma linha
+por chave, com a situação de cada uma: utilizada, complementada, com pendência, duplicada, com erro
+ou **não utilizada**. Uma nota não utilizada (CFOP 3949, origem nacional, NCM fora da tabela do TTD,
+competência que estava fechada…) pode ser aberta, conferida item a item e **incluída manualmente**:
+ela passa pelo mesmo caminho da importação, só sem os filtros de escopo, e entra no estoque e na
+apuração. O motivo é obrigatório e a inclusão fica registrada em Pendências com quem incluiu e por
+quê. Se o NCM não tiver regra no TTD, dá para escolher o bloco na hora de incluir. As travas de
+integridade continuam: chave repetida, nota não autorizada, competência fechada e data futura.
+
+O XML de cada nota fica guardado para isso. Notas ignoradas em pacotes importados antes desta
+versão não têm o XML: basta importar o pacote de novo.
+
+### Cadastro de clientes e fornecedores
+
+Toda NF-e do pacote em que o estabelecimento aparece, de entrada ou de saída, utilizada ou não,
+cadastra ou completa a contraparte com os dados do XML: nome, CNPJ/CPF, IE, endereço, município,
+UF, CEP, telefone e e-mail. Dado que já existe no cadastro não é sobrescrito. O cadastro fica em
+**Clientes e fornecedores** (busca, edição e cadastro manual) e alimenta a escolha do parceiro em
+**Lançar nota**, com busca por nome, CNPJ ou cidade.
+
+Para um banco que já existe (Supabase), rode antes de publicar
+`supabase/migrations/20261216120000_cadastro_parceiro_e_notas_importadas.sql` no SQL Editor, ou
+`python -m scripts.migrar_cadastro_notas_importadas`.
+
 Quando houver acesso à máquina que enxerga a pasta de rede, `scripts/pasta_vigiada.py` faz a
 mesma coisa sem upload manual.
 

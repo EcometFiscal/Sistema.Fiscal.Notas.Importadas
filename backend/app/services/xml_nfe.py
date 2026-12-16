@@ -93,6 +93,11 @@ class NotaFiscal:
     valor_total: float | None
     situacao: str | None        # cStat do protocolo
     refs: list[str] = field(default_factory=list)   # chaves de NFref (ide/NFref/refNFe)
+    # Dados cadastrais de emitente e destinatario (IE, endereco, municipio, CEP, fone, e-mail,
+    # pais) - alimentam o cadastro de clientes/fornecedores. Chaves: ie, endereco, bairro,
+    # municipio, cep, pais, telefone, email, id_estrangeiro.
+    emit_cadastro: dict = field(default_factory=dict)
+    dest_cadastro: dict = field(default_factory=dict)
     itens: list[ItemNFe] = field(default_factory=list)
     cancelada: bool = False
 
@@ -124,6 +129,29 @@ def _refs(ide) -> list[str]:
             if chave_ref:
                 refs.append(chave_ref)
     return refs
+
+
+def _cadastro(pessoa, tag_endereco: str) -> dict:
+    """Dados cadastrais de <emit> ou <dest>, so' o que veio preenchido."""
+    if pessoa is None:
+        return {}
+    end = _acha(pessoa, tag_endereco)
+    logradouro = _txt(end, "xLgr") if end is not None else None
+    numero = _txt(end, "nro") if end is not None else None
+    compl = _txt(end, "xCpl") if end is not None else None
+    endereco = ", ".join(x for x in (logradouro, numero, compl) if x) or None
+    dados = dict(
+        ie=_txt(pessoa, "IE"),
+        id_estrangeiro=_txt(pessoa, "idEstrangeiro"),
+        email=_txt(pessoa, "email"),
+        endereco=endereco,
+        bairro=_txt(end, "xBairro") if end is not None else None,
+        municipio=_txt(end, "xMun") if end is not None else None,
+        cep=_txt(end, "CEP") if end is not None else None,
+        pais=_txt(end, "xPais") if end is not None else None,
+        telefone=_txt(end, "fone") if end is not None else None,
+    )
+    return {k: v for k, v in dados.items() if v}
 
 
 def ler(conteudo: bytes | str) -> NotaFiscal:
@@ -206,6 +234,8 @@ def ler(conteudo: bytes | str) -> NotaFiscal:
         valor_total=_num(inf, "total", "ICMSTot", "vNF"),
         situacao=_txt(prot, "cStat") if prot is not None else None,
         refs=_refs(ide),
+        emit_cadastro=_cadastro(emit, "enderEmit"),
+        dest_cadastro=_cadastro(dest, "enderDest"),
         itens=itens,
     )
 

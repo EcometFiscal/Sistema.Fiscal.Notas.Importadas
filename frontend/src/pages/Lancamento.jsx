@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { api, kg, rs, pct, hoje } from '../api'
+import { docFormatado } from './Parceiros'
 
 const ITEM_VAZIO = { produto_id: '', quantidade: '', valor: '', bloco_ttd: '' }
 
@@ -23,8 +24,18 @@ export default function Lancamento({ aoLancar }) {
   useEffect(() => {
     api.produtos().then(setProdutos)
     api.blocos().then((b) => setBlocos(b.blocos))
-    api.parceiros().then(setParceiros)
   }, [])
+
+  // Cadastro de clientes/fornecedores (alimentado pelos XML importados): busca no servidor
+  // conforme digita - por nome, CNPJ/CPF ou municipio - filtrando pelo papel da operacao.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      api.parceiros(form.parceiro, { papel: form.tipo === 'S' ? 'cliente' : 'fornecedor', limite: 50 })
+        .then(setParceiros).catch(() => {})
+    }, 250)
+    return () => clearTimeout(t)
+  }, [form.parceiro, form.tipo])
+  const parceiroEscolhido = parceiros.find((p) => p.nome === form.parceiro.trim().toUpperCase())
 
   // saldo do produto na data escolhida, para o usuario ver antes de gravar
   useEffect(() => {
@@ -49,7 +60,8 @@ export default function Lancamento({ aoLancar }) {
       numero: Number(form.numero),
       chave_acesso: form.chave_acesso || null,
       cfop: form.cfop || null,
-      parceiro: form.parceiro || null,
+      parceiro_id: parceiroEscolhido ? parceiroEscolhido.id : null,
+      parceiro: parceiroEscolhido ? null : (form.parceiro || null),
       justificativa: justificativa || null,
       confirmar_duplicata: confirmarDup,
       itens: itens.filter((i) => i.produto_id && i.quantidade).map((i) => ({
@@ -114,11 +126,21 @@ export default function Lancamento({ aoLancar }) {
                    onChange={(e) => setForm({ ...form, data_mov: e.target.value })} /></div>
           <div>
             <label>{form.tipo === 'S' ? 'Cliente' : 'Fornecedor'}</label>
-            <input list="parceiros" value={form.parceiro} placeholder="digite ou escolha"
+            <input list="parceiros" value={form.parceiro} placeholder="nome, CNPJ ou cidade"
                    onChange={(e) => setForm({ ...form, parceiro: e.target.value })} />
             <datalist id="parceiros">
-              {parceiros.map((p) => <option key={p.id} value={p.nome} />)}
+              {parceiros.map((p) => (
+                <option key={p.id} value={p.nome}>
+                  {[docFormatado(p.cnpj), p.municipio, p.uf].filter((x) => x && x !== '—').join(' · ')}
+                </option>
+              ))}
             </datalist>
+            <div className="saldo-dica">
+              {parceiroEscolhido
+                ? `cadastrado · ${[docFormatado(parceiroEscolhido.cnpj), parceiroEscolhido.municipio,
+                    parceiroEscolhido.uf].filter((x) => x && x !== '—').join(' · ')}`
+                : form.parceiro ? 'não cadastrado: será criado com este nome' : ''}
+            </div>
           </div>
           <div><label>Chave de acesso (44 dígitos, opcional)</label>
             <input maxLength={44} value={form.chave_acesso} placeholder="entra automática na Fase 5"
