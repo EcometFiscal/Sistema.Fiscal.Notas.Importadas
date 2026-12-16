@@ -12,6 +12,16 @@ class ParceiroOut(BaseModel):
     uf: str | None = None
     exterior: bool = False
     papel: str | None = None
+    pais: str | None = None
+    id_estrangeiro: str | None = None
+    ie: str | None = None
+    endereco: str | None = None
+    bairro: str | None = None
+    municipio: str | None = None
+    cep: str | None = None
+    telefone: str | None = None
+    email: str | None = None
+    status: str | None = None
 
 
 class ParceiroIn(BaseModel):
@@ -21,6 +31,13 @@ class ParceiroIn(BaseModel):
     pais: str | None = None
     exterior: bool = False
     papel: str | None = None
+    ie: str | None = Field(None, max_length=20)
+    endereco: str | None = None
+    bairro: str | None = Field(None, max_length=80)
+    municipio: str | None = Field(None, max_length=80)
+    cep: str | None = Field(None, max_length=8)
+    telefone: str | None = Field(None, max_length=20)
+    email: str | None = Field(None, max_length=160)
 
 
 class ProdutoOut(BaseModel):

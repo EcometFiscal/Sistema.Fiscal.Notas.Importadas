@@ -31,6 +31,15 @@ class Parceiro(Base):
     papel: Mapped[str | None] = mapped_column(String(12))
     variantes: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(20), default="ativo")
+    # Dados cadastrais lidos do XML (emit/dest) - toda NF-e de entrada ou saida importada
+    # cadastra/atualiza a contraparte, mesmo as que ficam fora da apuracao (16/12/2026).
+    ie: Mapped[str | None] = mapped_column(String(20))
+    endereco: Mapped[str | None] = mapped_column(Text)
+    bairro: Mapped[str | None] = mapped_column(String(80))
+    municipio: Mapped[str | None] = mapped_column(String(80))
+    cep: Mapped[str | None] = mapped_column(String(8))
+    telefone: Mapped[str | None] = mapped_column(String(20))
+    email: Mapped[str | None] = mapped_column(String(160))
     criado_em: Mapped[dt.datetime] = mapped_column(DateTime, server_default=func.now())
 
 
@@ -217,12 +226,25 @@ class ArquivoImportado(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     lote_id: Mapped[int] = mapped_column(ForeignKey("lote_importacao.id", ondelete="CASCADE"))
     arquivo: Mapped[str] = mapped_column(Text)
-    chave_acesso: Mapped[str | None] = mapped_column(String(44))
+    chave_acesso: Mapped[str | None] = mapped_column(String(44), index=True)
     numero: Mapped[int | None] = mapped_column(Integer)
     tipo: Mapped[str | None] = mapped_column(String(1))
     situacao: Mapped[str] = mapped_column(String(20))      # importada|complementada|duplicada|pendente|erro|ignorada
     motivo: Mapped[str | None] = mapped_column(Text)
     nota_id: Mapped[int | None] = mapped_column(ForeignKey("nota.id", ondelete="SET NULL"))
+    # Resumo e conteudo do XML, guardados para toda nota do pacote - inclusive as ignoradas -
+    # para a tela "Notas importadas" listar tudo e permitir incluir manualmente uma nota que o
+    # sistema deixou de fora (16/12/2026).
+    data_emissao: Mapped[dt.date | None] = mapped_column(Date)
+    cfop: Mapped[str | None] = mapped_column(String(4))
+    valor_total: Mapped[float | None] = mapped_column(DIN)
+    emitente: Mapped[str | None] = mapped_column(String(160))
+    destinatario: Mapped[str | None] = mapped_column(String(160))
+    parceiro_id: Mapped[int | None] = mapped_column(ForeignKey("parceiro.id", ondelete="SET NULL"))
+    xml: Mapped[str | None] = mapped_column(Text)
+    incluida_em: Mapped[dt.datetime | None] = mapped_column(DateTime)
+    incluida_por: Mapped[str | None] = mapped_column(String(60))
+    justificativa_inclusao: Mapped[str | None] = mapped_column(Text)
 
     lote: Mapped["LoteImportacao"] = relationship(back_populates="arquivos")
 
